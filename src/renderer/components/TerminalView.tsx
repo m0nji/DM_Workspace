@@ -148,6 +148,9 @@ export function TerminalView({ paneId, cwd, active = true }: Props): React.JSX.E
   const webglRef = useRef<WebglAddon | null>(null);
   const linksRef = useRef<LinkHandling | null>(null);
   const webglFailedRef = useRef(false); // first creation threw (no GL at all) — stop retrying
+  // Once a pane has had WebGL, a later failure is transient (GPU still waking up)
+  // and must not switch the pane to the DOM renderer for good.
+  const webglEverRef = useRef(false);
   // Pending re-acquire timer after a context loss, plus a short-window loss counter
   // so a genuinely dead GPU can't spin re-creating contexts forever (see onContextLoss).
   const webglRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -217,15 +220,25 @@ export function TerminalView({ paneId, cwd, active = true }: Props): React.JSX.E
         term.loadAddon(addon);
         webglRef.current = addon;
         webglRetryDelayRef.current = WEBGL_RETRY_MIN_MS;
+        // The DOM renderer (used while the pane was hidden, e.g. during standby)
+        // measures cells differently: WebGL floors the device-pixel width, DOM
+        // does not. cols/rows and the pinned host height are still those of the
+        // previous renderer, so TUI footers land in the wrong place until the next
+        // resize. Refit once the new renderer is in place; an unchanged grid sends
+        // no pty:resize. The very first acquire runs at mount, before the initial
+        // fit, and needs none.
+        if (webglEverRef.current) refreshTerminalLayoutAfterCommit(paneId);
+        webglEverRef.current = true;
       } catch {
         // loadAddon registers the addon before activate() throws — unregister it.
         created?.dispose();
-        if (webglLossRef.current.last === 0) {
+        if (!webglEverRef.current && webglLossRef.current.last === 0) {
           webglFailedRef.current = true; // no GL context available at all — don't retry
           return;
         }
-        // Re-acquire after a context loss failed: after repeated GPU-process
-        // crashes Chromium blocks new WebGL contexts for a while. Keep retrying
+        // Re-acquire after a context loss or a standby failed: after repeated
+        // GPU-process crashes, or while the GPU is still waking up, Chromium
+        // refuses new WebGL contexts for a while. Keep retrying
         // with backoff so the pane returns to WebGL once the block lifts instead
         // of scrolling on the DOM renderer until the app restarts.
         const delay = webglRetryDelayRef.current;
@@ -236,7 +249,7 @@ export function TerminalView({ paneId, cwd, active = true }: Props): React.JSX.E
       webglRef.current.dispose();
       webglRef.current = null;
     }
-  }, []);
+  }, [paneId]);
 
   useEffect(() => {
     const host = hostRef.current!;
@@ -913,8 +926,32 @@ export function TerminalView({ paneId, cwd, active = true }: Props): React.JSX.E
     // height, so a height-only pane resize (splitter drag, maximize) never
     // changes the host's size and would never fire the observer. The wrapper
     // always tracks the pane layout and is never pinned.
-    const ro = new ResizeObserver(() => resizeScheduler.onResize());
+    //
+    // While the window is hidden (lock screen, standby, macOS occlusion) resizes
+    // are only noted. On wake the displays reconfigure and the pane can pass
+    // through several sizes before returning to its old one; each of them used to
+    // reflow xterm and SIGWINCH the TUI. Claude Code and opencode repaint on the
+    // normal buffer with relative cursor moves, so every intermediate width or
+    // height left their prompt and footer a few rows higher. Hidden panes also
+    // run on the DOM renderer, whose wider cells produce a wrong grid. One fit
+    // when the window is visible again settles on the final size — usually the
+    // unchanged one, which sends no pty:resize at all. Before the first spawn
+    // every resize still goes through: the spawn waits for a fitted size.
+    let resizedWhileHidden = false;
+    const ro = new ResizeObserver(() => {
+      if (document.hidden && spawnSent) { resizedWhileHidden = true; return; }
+      resizeScheduler.onResize();
+    });
     ro.observe(host.parentElement ?? host);
+    const onVisibility = (): void => {
+      if (document.hidden || !resizedWhileHidden) return;
+      resizedWhileHidden = false;
+      // Two frames: the active effect re-acquires WebGL first, so the fit uses
+      // the cell size the pane is actually drawn with.
+      refreshTerminalLayoutAfterCommit(paneId);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    disposers.push(() => document.removeEventListener('visibilitychange', onVisibility));
 
     registerTerminalLayoutRefresh(paneId, () => {
       resizeScheduler.flush();
@@ -923,13 +960,24 @@ export function TerminalView({ paneId, cwd, active = true }: Props): React.JSX.E
       if (term.rows > 0) term.refresh(0, term.rows - 1);
     });
 
-    // After a system wake the GPU may have dropped the glyph texture silently
-    // (no context-loss event): rebuild the atlas so xterm re-uploads it, then
-    // repaint every row. Only panes holding a WebGL renderer are affected —
-    // hidden panes get a fresh one on their next activation anyway.
+    // After a system wake (or a display-scale change) the pane may be in any of
+    // these states, each of which left TUI footers misplaced until a manual resize:
+    // - the GPU dropped the glyph texture silently (no context-loss event):
+    //   rebuild the atlas so xterm re-uploads it;
+    // - WebGL could not be re-acquired yet and the pane still shows the DOM
+    //   renderer: try again now instead of waiting for the backoff;
+    // - cell metrics changed (renderer swap, new devicePixelRatio) while the grid
+    //   and the pinned host height did not: refit. An unchanged grid sends no
+    //   pty:resize, a changed one lets the TUI redraw like a manual resize.
+    // Hidden panes are skipped: they are unmeasurable and refit on activation.
     registerTerminalRepaint(paneId, () => {
-      if (!webglRef.current) return;
-      term.clearTextureAtlas();
+      if (!activeRef.current) return;
+      if (!webglRef.current) {
+        if (webglRetryRef.current) { clearTimeout(webglRetryRef.current); webglRetryRef.current = null; }
+        syncWebgl(true);
+      }
+      if (webglRef.current) term.clearTextureAtlas();
+      resizeScheduler.flush();
       if (term.rows > 0) term.refresh(0, term.rows - 1);
     });
 

@@ -50,9 +50,10 @@ export function refreshTerminalLayoutAfterCommit(paneId: string): void {
 }
 
 // After the system wakes, GPU textures can be gone without a WebGL context-loss
-// event, leaving panes with backgrounds and cursors but no text. Each
-// TerminalView registers a callback that rebuilds its glyph atlas and repaints
-// (see main/wake-repaint.ts).
+// event (panes without text), and the pane's renderer or cell metrics can have
+// changed without a refit (misplaced TUI footers). Each TerminalView registers a
+// callback that re-acquires WebGL, rebuilds its glyph atlas, refits and repaints
+// (see main/wake-repaint.ts). Also called when the devicePixelRatio changes.
 const repaintRegistry = new Map<string, () => void>();
 export function registerTerminalRepaint(paneId: string, repaint: () => void): void {
   repaintRegistry.set(paneId, repaint);

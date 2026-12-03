@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { useStore } from './store';
 import { repaintTerminals } from './terminal-registry';
+import { watchDevicePixelRatio } from './watch-dpr';
 import i18n, { resolveLocale } from './i18n';
 import { WorkspaceNavigation } from './components/WorkspaceNavigation';
 import { WorkspaceView } from './components/WorkspaceView';
@@ -65,9 +66,12 @@ export function App(): React.JSX.Element {
     return () => { offFocus(); offActivate(); };
   }, [setWindowFocused, selectWorkspace]);
 
-  // System woke from sleep: rebuild the terminals' glyph textures (see
-  // main/wake-repaint.ts). Once right away and once after the GPU has settled —
-  // right after wake the driver may still be restoring, and a repaint then is lost.
+  // System woke from sleep: rebuild the terminals' glyph textures, bring back
+  // WebGL and refit (see main/wake-repaint.ts and registerTerminalRepaint in
+  // TerminalView). Once right away and once after the GPU and the displays have
+  // settled — right after wake the driver may still be restoring, and a repaint
+  // then is lost. A display-scale change needs the same refit (see watch-dpr.ts);
+  // two frames let xterm re-measure its cells first.
   useEffect(() => {
     let settle: ReturnType<typeof setTimeout> | null = null;
     const off = window.api.onSystemWake(() => {
@@ -75,7 +79,10 @@ export function App(): React.JSX.Element {
       if (settle) clearTimeout(settle);
       settle = setTimeout(() => { settle = null; repaintTerminals(); }, 1500);
     });
-    return () => { off(); if (settle) clearTimeout(settle); };
+    const offDpr = watchDevicePixelRatio(() => {
+      requestAnimationFrame(() => requestAnimationFrame(repaintTerminals));
+    });
+    return () => { off(); offDpr(); if (settle) clearTimeout(settle); };
   }, []);
 
   // Remote-Workspaces: Verbindungs-, Driver- und Presence-Pushes aus dem

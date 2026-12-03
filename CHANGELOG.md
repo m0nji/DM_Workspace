@@ -2,6 +2,12 @@
 
 All notable changes to DM Workspace. Newest version first. Always written in English.
 
+## 0.25.1 – 2026-12-03
+- fix: After the computer wakes from sleep or the screen is unlocked, Claude Code, OpenCode and other terminal programs no longer show their footer and cursor a few lines too high or cut off at the edge. Until now a window resize was needed to fix it. Size changes while the window is hidden are now applied once when it reappears, and usually nothing changes at all.
+- fix: A pane no longer stays on the slow fallback renderer for good when fast rendering is not available yet right after waking up. It switches back on its own.
+- fix: Terminals adjust to a different display scale, for example when the window moves between a Retina display and an external monitor.
+- fix: Updated i18next with its latest security fix.
+
 ## 0.25.0 – 2026-11-19
 - feat: Move panes freely by dragging their header. Drop on the edge of another pane to place it left of, right of, above or below that pane; drop in the middle to swap the two as before. A preview shows the half the pane will take before you let go, and running terminals keep going.
 - feat: Drop a pane into the narrow band along the outer edge of the workspace to dock it across the full width or height, for example one wide pane at the bottom under a grid.
